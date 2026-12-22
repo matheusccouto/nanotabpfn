@@ -6,8 +6,10 @@ by stratified sampling after the split, and preprocessing fitted on the
 context rows only.
 """
 
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -39,22 +41,20 @@ class Split:
 
 def _load_raw(
     name: str, cache_dir: Path
-) -> tuple[pd.DataFrame | NDArray[np.float64], NDArray[np.int64]]:
-    """Load one dataset as a feature frame/array plus integer labels."""
-    if name == "breast_cancer":
-        bunch = load_breast_cancer()
-        return np.asarray(bunch.data, dtype=np.float64), np.asarray(
-            bunch.target, dtype=np.int64
-        )
-    if name == "wine":
-        bunch = load_wine()
-        return np.asarray(bunch.data, dtype=np.float64), np.asarray(
-            bunch.target, dtype=np.int64
-        )
-    if name == "digits":
-        bunch = load_digits()
-        return np.asarray(bunch.data, dtype=np.float64), np.asarray(
-            bunch.target, dtype=np.int64
+) -> tuple[pd.DataFrame | NDArray[np.float64], NDArray[np.int64], dict[str, Any]]:
+    """Load one dataset as features, integer labels, and provenance."""
+    loaders = {
+        "breast_cancer": load_breast_cancer,
+        "wine": load_wine,
+        "digits": load_digits,
+    }
+    if name in loaders:
+        bunch = loaders[name]()
+        provenance: dict[str, Any] = {"source": f"sklearn.datasets.load_{name}"}
+        return (
+            np.asarray(bunch.data, dtype=np.float64),
+            np.asarray(bunch.target, dtype=np.int64),
+            provenance,
         )
     openml_id = {"diabetes": 37, "credit_g": 31}[name]
     bunch = fetch_openml(
@@ -64,7 +64,33 @@ def _load_raw(
         parser="auto",
     )
     labels = np.asarray(bunch.target.astype("category").cat.codes, dtype=np.int64)
-    return bunch.data, labels
+    details = bunch.details
+    provenance = {
+        "source": "openml",
+        "openml_id": openml_id,
+        "openml_version": details.get("version"),
+        "openml_md5_checksum": details.get("md5_checksum"),
+    }
+    return bunch.data, labels, provenance
+
+
+def dataset_provenance(name: str, cache_dir: Path) -> dict[str, Any]:
+    """Provenance for one dataset: source, OpenML version, frame hash."""
+    features, labels, provenance = _load_raw(name, cache_dir)
+    digest = hashlib.sha256()
+    if isinstance(features, pd.DataFrame):
+        digest.update(features.to_csv(index=True).encode())
+        digest.update(str(list(features.columns)).encode())
+        digest.update(str([str(dtype) for dtype in features.dtypes]).encode())
+    else:
+        digest.update(np.ascontiguousarray(features).tobytes())
+    digest.update(np.ascontiguousarray(labels).tobytes())
+    return {
+        **provenance,
+        "n_rows": len(labels),
+        "n_columns": int(features.shape[1]),
+        "frame_sha256": digest.hexdigest(),
+    }
 
 
 def _cap_stratified(
@@ -129,7 +155,7 @@ def _preprocessor(
 
 def load_splits(name: str, cache_dir: Path) -> list[Split]:
     """Build the five protocol splits for one dataset."""
-    features, labels = _load_raw(name, cache_dir)
+    features, labels, _ = _load_raw(name, cache_dir)
     num_classes = int(labels.max()) + 1
     indices = np.arange(len(labels), dtype=np.int64)
     splits: list[Split] = []
@@ -148,7 +174,7 @@ def load_splits(name: str, cache_dir: Path) -> list[Split]:
         else:
             x_context_raw = features[context_idx]
             x_query_raw = features[query_idx]
-        preprocessor = _preprocessor(features)
+        preprocessor = _preprocessor(x_context_raw)
         x_context = np.asarray(
             preprocessor.fit_transform(x_context_raw), dtype=np.float32
         )

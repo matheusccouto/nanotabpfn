@@ -97,10 +97,12 @@ minutes; realistic-prior seeds 0/1/2 took 21.9/22.9/26.0 minutes. Total
 pretraining 134.7 minutes (2.24 h), inside the mission limits (30 min/run,
 3 h total). Evaluation of all 150 protocol cells took about 1.5 minutes.
 
-CPU-only cloud VM (AMD EPYC 9D25 host, 4 vCPU available, torch pinned to
-1 thread because that was fastest on this shared-CPU VM), no GPU,
-PyTorch 2.9.1+cpu, scikit-learn 1.10.0, Python 3.12. Each run is far inside
-the mission limits (30 min/run, 3 h total).
+CPU-only cloud VM with 4 vCPU available (torch pinned to 1 thread because
+that was fastest on this shared-CPU VM), no GPU, PyTorch 2.9.1+cpu,
+scikit-learn 1.10.0, Python 3.12. The committed `results.json` records the
+processor only as `x86_64`; the code now records the real CPU model and
+`os.cpu_count()` for future runs. Each run is far inside the mission limits
+(30 min/run, 3 h total).
 
 ## Reproduce
 
@@ -114,8 +116,14 @@ uv run ty check
 uv run pytest
 ```
 
-`all` trains the six runs (reusing matching checkpoints if present),
-evaluates the full protocol, and writes `results.json` + `results.svg`.
+`all` trains the six runs (reusing a checkpoint only when its recorded
+code/config hash still matches the current source and config), evaluates
+the full protocol, and writes `results.json` + `results.svg`. Future
+results files also record per-dataset provenance (source, OpenML version
+and MD5 for Diabetes/Credit-G, and a SHA-256 of the loaded frame); the
+committed `results.json` predates that recording, so it carries no dataset
+version or frame hash. `evaluate` alone refuses to overwrite a full
+results file; give it a different `--out`.
 Checkpoints and the OpenML cache stay out of git (see `.gitignore`);
 `results.json` records each checkpoint's SHA-256. Single runs:
 `uv run nanotabpfn train --variant baseline --seed 0` (or

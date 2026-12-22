@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import platform
 import sys
 import time
@@ -15,7 +16,7 @@ import torch
 from sklearn.metrics import balanced_accuracy_score, log_loss, roc_auc_score
 from torch import nn
 
-from nanotabpfn.data import DATASET_NAMES, Split, load_splits
+from nanotabpfn.data import DATASET_NAMES, Split, dataset_provenance, load_splits
 from nanotabpfn.model import NanoTabPFN, predict_proba
 from nanotabpfn.prior import CONTEXT_SIZE, QUERY_SIZE, Prior
 
@@ -36,6 +37,80 @@ def _log(message: str) -> None:
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _cpu_model() -> str:
+    """Real CPU model from /proc/cpuinfo when available, else platform."""
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return platform.processor() or platform.machine() or "unknown"
+
+
+def hardware_info() -> dict[str, Any]:
+    """Hardware metadata recorded with each full results file."""
+    return {
+        "platform": platform.platform(),
+        "processor": _cpu_model(),
+        "cpu_count": os.cpu_count(),
+        "device": "cpu",
+        "torch_version": torch.__version__,
+    }
+
+
+def code_config_hash(variant: str, seed: int, steps: int, batch_size: int) -> str:
+    """Hash of package source plus training config, keying checkpoint reuse."""
+    digest = hashlib.sha256()
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    config = {
+        "variant": variant,
+        "seed": seed,
+        "steps": steps,
+        "batch_size": batch_size,
+        "context_size": CONTEXT_SIZE,
+        "query_size": QUERY_SIZE,
+        "learning_rate": LEARNING_RATE,
+        "warmup_steps": WARMUP_STEPS,
+    }
+    digest.update(json.dumps(config, sort_keys=True).encode())
+    return digest.hexdigest()
+
+
+def checkpoint_reusable(
+    metadata: dict[str, Any], variant: str, seed: int, steps: int, batch_size: int
+) -> bool:
+    """Reuse a checkpoint only if code and config are unchanged since training."""
+    return bool(
+        metadata.get("steps") == steps
+        and metadata.get("batch_size") == batch_size
+        and metadata.get("code_config_sha256")
+        == code_config_hash(variant, seed, steps, batch_size)
+    )
+
+
+def write_evaluation_results(
+    out: Path, evaluations: list[dict[str, Any]], summary: dict[str, Any]
+) -> None:
+    """Write evaluate-only results, refusing to clobber a full results file."""
+    if out.exists():
+        try:
+            existing = json.loads(out.read_text())
+        except json.JSONDecodeError:
+            existing = None
+        if isinstance(existing, dict) and set(existing) - {"evaluations", "summary"}:
+            message = (
+                f"refusing to overwrite full results file {out} with "
+                "evaluate-only output; pass a different --out"
+            )
+            raise SystemExit(message)
+    out.write_text(
+        json.dumps({"evaluations": evaluations, "summary": summary}, indent=2) + "\n"
+    )
 
 
 def train_run(
@@ -106,6 +181,7 @@ def train_run(
         "device": "cpu",
         "checkpoint_file": checkpoint_path.name,
         "checkpoint_sha256": _sha256(checkpoint_path),
+        "code_config_sha256": code_config_hash(variant, seed, steps, batch_size),
     }
     (checkpoint_dir / f"{variant}-seed{seed}.json").write_text(
         json.dumps(metadata, indent=2) + "\n"
@@ -259,7 +335,7 @@ def write_plot(summary: dict[str, Any], path: Path) -> None:
 def run_all(
     steps: int, batch_size: int, checkpoint_dir: Path, out: Path, cache_dir: Path
 ) -> None:
-    """Train all six runs (skipping existing checkpoints), then evaluate."""
+    """Train all six runs (reusing unchanged checkpoints), then evaluate."""
     runs: list[dict[str, Any]] = []
     for variant in VARIANTS:
         for seed in PRETRAINING_SEEDS:
@@ -267,7 +343,7 @@ def run_all(
             checkpoint_path = checkpoint_dir / f"{variant}-seed{seed}.pt"
             if metadata_path.exists() and checkpoint_path.exists():
                 metadata = json.loads(metadata_path.read_text())
-                if metadata["steps"] == steps and metadata["batch_size"] == batch_size:
+                if checkpoint_reusable(metadata, variant, seed, steps, batch_size):
                     _log(f"reusing checkpoint {checkpoint_path}")
                     runs.append(metadata)
                     continue
@@ -291,12 +367,9 @@ def run_all(
             "split_seeds": [0, 1, 2, 3, 4],
             "datasets": list(DATASET_NAMES),
         },
-        "hardware": {
-            "platform": platform.platform(),
-            "processor": platform.processor() or "unknown",
-            "cpu_count": 4,
-            "device": "cpu",
-            "torch_version": torch.__version__,
+        "hardware": hardware_info(),
+        "datasets": {
+            name: dataset_provenance(name, cache_dir) for name in DATASET_NAMES
         },
         "runs": runs,
         "evaluations": evaluations,
@@ -332,10 +405,7 @@ def main() -> None:
     elif args.command == "evaluate":
         evaluations = evaluate_all(args.checkpoint_dir, args.cache_dir)
         summary = summarize(evaluations)
-        args.out.write_text(
-            json.dumps({"evaluations": evaluations, "summary": summary}, indent=2)
-            + "\n"
-        )
+        write_evaluation_results(args.out, evaluations, summary)
         write_plot(summary, args.out.with_name("results.svg"))
     else:
         run_all(

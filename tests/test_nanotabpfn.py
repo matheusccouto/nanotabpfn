@@ -1,8 +1,20 @@
 """Tests for the prior, model masking, and metric aggregation."""
 
+import json
+import os
+from pathlib import Path
+
+import pytest
 import torch
 
-from nanotabpfn.experiment import summarize
+from nanotabpfn.data import dataset_provenance
+from nanotabpfn.experiment import (
+    checkpoint_reusable,
+    code_config_hash,
+    hardware_info,
+    summarize,
+    write_evaluation_results,
+)
 from nanotabpfn.model import NanoTabPFN
 from nanotabpfn.prior import CONTEXT_SIZE, QUERY_SIZE, Prior
 
@@ -62,3 +74,47 @@ def test_summarize_primary_is_mean_over_datasets() -> None:
     summary = summarize(evaluations)
     assert abs(summary["primary_difference"] - 0.03) < 1e-9
     assert summary["clears_plus_0_02"] is True
+
+
+def test_checkpoint_reuse_requires_matching_code_config_hash() -> None:
+    """Stale or unstamped checkpoints are never silently reused."""
+    metadata = {
+        "steps": 10,
+        "batch_size": 4,
+        "code_config_sha256": code_config_hash("baseline", 0, 10, 4),
+    }
+    assert checkpoint_reusable(metadata, "baseline", 0, 10, 4)
+    assert not checkpoint_reusable(metadata, "baseline", 0, 11, 4)
+    assert not checkpoint_reusable(
+        {**metadata, "code_config_sha256": "stale"}, "baseline", 0, 10, 4
+    )
+    assert not checkpoint_reusable({"steps": 10, "batch_size": 4}, "baseline", 0, 10, 4)
+
+
+def test_evaluate_refuses_to_overwrite_full_results(tmp_path: Path) -> None:
+    """Evaluate-only output must not destroy hypothesis/runs/hardware."""
+    out = tmp_path / "results.json"
+    out.write_text(json.dumps({"hypothesis": "h", "runs": [], "evaluations": []}))
+    with pytest.raises(SystemExit, match="refusing to overwrite"):
+        write_evaluation_results(out, [], {})
+    assert json.loads(out.read_text())["hypothesis"] == "h"
+    fresh = tmp_path / "eval.json"
+    write_evaluation_results(fresh, [], {"primary_difference": 0.0})
+    assert set(json.loads(fresh.read_text())) == {"evaluations", "summary"}
+
+
+def test_hardware_info_records_real_cpu_count() -> None:
+    """Hardware metadata comes from the machine, not a hardcoded value."""
+    info = hardware_info()
+    assert info["cpu_count"] == os.cpu_count()
+    assert info["processor"]
+
+
+def test_dataset_provenance_hashes_frame(tmp_path: Path) -> None:
+    """Provenance records source, shape, and a stable frame hash."""
+    first = dataset_provenance("wine", tmp_path)
+    second = dataset_provenance("wine", tmp_path)
+    assert first == second
+    assert first["source"] == "sklearn.datasets.load_wine"
+    assert first["n_rows"] == 178
+    assert len(first["frame_sha256"]) == 64

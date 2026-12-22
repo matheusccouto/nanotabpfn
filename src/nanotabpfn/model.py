@@ -8,7 +8,6 @@ datapoints of a column. Query rows attend only to context rows, so no query
 label (or other query row) can leak into a prediction.
 """
 
-import math
 from typing import cast, override
 
 import torch
@@ -164,8 +163,3 @@ def predict_proba(
         x = torch.cat([x_context, x_query], dim=0).unsqueeze(0)
         logits = model(x, y_context.unsqueeze(0), x_context.shape[0])
     return torch.softmax(logits[0, :, :num_classes], dim=-1)
-
-
-def check_finite(value: float) -> bool:
-    """Return True when ``value`` is finite (small helper for logging)."""
-    return math.isfinite(value)
