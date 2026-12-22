@@ -21,9 +21,9 @@ from nanotabpfn.prior import CONTEXT_SIZE, QUERY_SIZE, Prior
 
 VARIANTS = ("baseline", "realistic_prior")
 PRETRAINING_SEEDS = (0, 1, 2)
-DEFAULT_STEPS = 900
-DEFAULT_BATCH_SIZE = 8
-LEARNING_RATE = 3e-3
+DEFAULT_STEPS = 1600
+DEFAULT_BATCH_SIZE = 16
+LEARNING_RATE = 2e-3
 WARMUP_STEPS = 50
 _BINARY_CLASSES = 2
 _DECENCY_BAR = 0.02
@@ -72,8 +72,9 @@ def train_run(
         batch = prior.sample(batch_size)
         logits = model(batch.x, batch.y[:, : batch.context_size], batch.context_size)
         targets = batch.y[:, batch.context_size :]
+        # Loss only over classes present in this table.
         loss = nn.functional.cross_entropy(
-            logits.reshape(-1, logits.shape[-1]),
+            logits[:, :, : batch.num_classes].reshape(-1, batch.num_classes),
             targets.reshape(-1),
         )
         optimizer.zero_grad(set_to_none=True)

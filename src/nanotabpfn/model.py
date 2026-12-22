@@ -91,24 +91,24 @@ class NanoTabPFN(nn.Module):
 
     def __init__(
         self,
-        embedding_size: int = 64,
+        embedding_size: int = 48,
         num_heads: int = 4,
         num_layers: int = 3,
-        mlp_hidden: int = 128,
+        mlp_hidden: int = 96,
         max_classes: int = MAX_CLASSES,
     ) -> None:
         """Build encoders, two-way attention blocks, and decoder."""
         super().__init__()
         self.max_classes = max_classes
-        self.feature_encoder = nn.Sequential(
-            nn.Linear(1, embedding_size),
-            nn.GELU(),
-            nn.Linear(embedding_size, embedding_size),
-        )
+        self.feature_encoder = nn.Linear(1, embedding_size)
         # One embedding per class label, plus a learned "unknown" embedding
         # used for query rows (multiclass adaptation of the cookbook's
         # mean-target padding for binary/ternary tables).
         self.target_encoder = nn.Embedding(max_classes + 1, embedding_size)
+        # Small init: the default N(0, 1) embedding swamps feature cells and
+        # training collapses to constant class-prior predictions (pilot,
+        # seed 99, disclosed in README).
+        nn.init.normal_(self.target_encoder.weight, std=0.1)
         self.blocks = nn.ModuleList(
             [_Block(embedding_size, num_heads, mlp_hidden) for _ in range(num_layers)]
         )

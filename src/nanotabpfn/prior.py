@@ -20,12 +20,12 @@ from typing import cast
 import torch
 from torch import Tensor
 
-CONTEXT_SIZE = 96
+CONTEXT_SIZE = 64
 QUERY_SIZE = 32
 NUM_ROWS = CONTEXT_SIZE + QUERY_SIZE
-_CLASS_CHOICES = (2, 2, 2, 2, 3, 3, 3, 4, 5, 7, 10)
-_FEATURE_RANGES = ((2, 8), (9, 16), (17, 32), (33, 64))
-_FEATURE_RANGE_WEIGHTS = (0.35, 0.35, 0.20, 0.10)
+_CLASS_CHOICES = (2, 2, 2, 3, 3, 4, 5, 7, 10, 10)
+_FEATURE_RANGES = ((2, 6), (7, 12), (13, 24), (25, 64))
+_FEATURE_RANGE_WEIGHTS = (0.30, 0.30, 0.20, 0.20)
 _HIDDEN = 32
 _BINARY = 2
 _TRANSFORM_SKEWED = 1
