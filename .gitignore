@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+.venv/
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environment & editors
+.env
+.env.*
+.DS_Store
+
+# Local experiment data and large artifacts
+data/
+checkpoints/
+*.ckpt
+*.h5
+*.pt
+*.pth
