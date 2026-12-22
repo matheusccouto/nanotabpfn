@@ -8,22 +8,40 @@ version = "0.1.0"
 description = "Train a tiny TabPFN, change one thing, and compare it honestly."
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.15"
-dependencies = []
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "scikit-learn>=1.5",
+    "torch>=2.5,<2.10",
+]
+
+[project.scripts]
+nanotabpfn = "nanotabpfn.experiment:main"
 
 [dependency-groups]
 dev = [
-    "pytest>=9.2.0",
+    "pytest>=8.3",
     "ruff>=0.17.8",
     "ty>=1.5.0",
 ]
 
+# CPU-only torch wheels from the official PyTorch index (dependency
+# adaptation: the default PyPI Linux wheel bundles CUDA and is far larger).
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
 [tool.pytest]
-minversion = "9.0"
+minversion = "8.0"
 testpaths = ["tests"]
 
 [tool.ruff]
-target-version = "py315"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["ALL"]
