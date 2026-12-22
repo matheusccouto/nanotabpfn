@@ -21,7 +21,7 @@ from nanotabpfn.prior import CONTEXT_SIZE, QUERY_SIZE, Prior
 
 VARIANTS = ("baseline", "realistic_prior")
 PRETRAINING_SEEDS = (0, 1, 2)
-DEFAULT_STEPS = 1600
+DEFAULT_STEPS = 1200
 DEFAULT_BATCH_SIZE = 16
 LEARNING_RATE = 2e-3
 WARMUP_STEPS = 50
