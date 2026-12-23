@@ -1,4 +1,4 @@
-# nanoTabPFN: one change, honestly compared (iteration 2)
+# nanoTabPFN: one change, honestly compared (iteration 2 + seed extension)
 
 Branch `claude/nanotabpfn` for Door 22 of the Advent of TabPFN-4 (see
 `MISSION.md`). A tiny TabPFN-style model is pretrained only on synthetic
@@ -6,16 +6,21 @@ tables, then evaluated zero-shot (in-context, no gradient steps) on five
 small real datasets. The baseline and the changed model differ in exactly
 one thing.
 
-This branch contains **two iterations**, both reported in full below.
-Iteration 1 (`results-iteration1.json`, `results-iteration1.svg`) tested a
-realistic prior at small scale and found a near-zero effect (+0.0005).
-Iteration 2 (`results.json`, `results.svg`) is an adaptive second attempt
+This branch contains **two iterations plus a seed extension**, all
+reported in full below. Iteration 1 (`results-iteration1.json`,
+`results-iteration1.svg`) tested a realistic prior at small scale and found
+a near-zero effect (+0.0005). Iteration 2 is an adaptive second attempt
 designed after seeing iteration 1: it removes a confound in the change and
 scales the shared training setup so wide/sparse tables are in-distribution.
-It clears the +0.02 bar (+0.0492), but read the per-seed breakdown before
-celebrating: most of the gap is one baseline seed collapsing, which the
-realistic prior appears to prevent. No seed, split, or dataset was selected
-or dropped in either iteration.
+On the mission protocol (paired seeds 0-2, preserved in
+`results-iteration2-3seed.json`) it clears the +0.02 bar (+0.0492), but
+most of that gap was one baseline seed collapsing. Three more paired seeds
+(3-5) were then trained at the identical iteration-2 configuration to test
+that stability claim: over all six seeds (`results.json`, 300 evaluations)
+the gap is **+0.0353** (0.5143 baseline vs 0.5496 realistic), still above
+the bar, the realistic prior wins every paired seed, and it never collapses
+(0/6 vs 1/6 for the baseline, collapse defined below). No seed, split, or
+dataset was selected or dropped in any phase.
 
 ## Hypothesis
 
@@ -84,7 +89,9 @@ tables is a real tradeoff, and it shows in the baseline numbers.
   gradient clipping 1.0, cross-entropy on query rows only (restricted to
   the classes present in each table), 600 steps, batch 8 tables (4,800
   synthetic tables per run). Paired pretraining seeds 0, 1, 2 for both
-  variants (6 runs). Torch pinned to 1 thread (fastest on this VM in
+  variants in iteration 2 (6 runs), plus extension seeds 3, 4, 5 at the
+  identical configuration (6 more runs; seeds 0-2 checkpoints and numbers
+  reused as-is, verified cell-identical after re-evaluation). Torch pinned to 1 thread (fastest on this VM in
   timing probes; 2-4 threads and bf16 autocast were slower).
 - Evaluation: exact `MISSION.md` protocol, identical in both iterations.
   Breast Cancer, Wine, Digits (scikit-learn), Diabetes (OpenML 37),
@@ -95,10 +102,13 @@ tables is a real tradeoff, and it shows in the baseline numbers.
   same rows and preprocessing for both models. Primary metric: balanced
   accuracy, averaged over seeds and splits per dataset, then unweighted
   mean over the five datasets. ROC AUC and log loss secondary. Every run
-  is reported in `results.json` (150 evaluations, with per-dataset
-  provenance); `results.svg` plots the comparison.
+  is reported in `results.json` (300 evaluations over seeds 0-5, with
+  per-dataset provenance and summaries for both the 3-seed mission protocol
+  and the 6-seed extension); `results.svg` plots the 6-seed comparison.
+  The original 3-seed file is preserved as
+  `results-iteration2-3seed.json` / `.svg`.
 
-## Iteration-2 results
+## Iteration-2 results: mission protocol (seeds 0-2)
 
 | Dataset | BA baseline | BA realistic | ΔBA | AUC baseline | AUC realistic | log loss baseline | log loss realistic |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -138,6 +148,46 @@ variants even with wide tables in-distribution — the scale-up did not fix
 them, and their AUCs (Digits 0.52-0.53, Credit-G 0.50-0.53) say the models
 barely rank there either.
 
+## Seed extension (seeds 3-5) and the 6-seed result
+
+Collapse was defined before the extension runs: a seed counts as collapsed
+when its per-seed primary balanced accuracy is below 0.50. Seeds 3-5 were
+trained and evaluated exactly like seeds 0-2. Six-seed results
+(`results.json`, `summary_extension_6_seed`; the 3-seed summary is kept in
+the same file as `summary_mission_3_seed`):
+
+| Dataset | BA baseline | BA realistic | ΔBA | AUC baseline | AUC realistic | log loss baseline | log loss realistic |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| breast_cancer | 0.8140 | 0.8855 | +0.0714 | 0.9454 | 0.9481 | 0.4095 | 0.3371 |
+| wine | 0.5707 | 0.5887 | +0.0180 | 0.7569 | 0.7830 | 0.8997 | 0.8283 |
+| digits | 0.0986 | 0.1067 | +0.0081 | 0.5280 | 0.5333 | 2.3072 | 2.3071 |
+| diabetes | 0.5882 | 0.6672 | +0.0790 | 0.7649 | 0.7643 | 0.5792 | 0.5606 |
+| credit_g | 0.5000 | 0.5000 | +0.0000 | 0.5261 | 0.5433 | 0.6119 | 0.6112 |
+| **primary (mean BA)** | **0.5143** | **0.5496** | **+0.0353** | | | | |
+
+Per-seed primary scores, all six seeds:
+
+| Seed | BA baseline | BA realistic | Δ |
+| ---: | ---: | ---: | ---: |
+| 0 | 0.5416 | 0.5456 | +0.0039 |
+| 1 | 0.5255 | 0.5500 | +0.0244 |
+| 2 | 0.4326 | 0.5517 | +0.1191 |
+| 3 | 0.5104 | 0.5543 | +0.0440 |
+| 4 | 0.5307 | 0.5476 | +0.0169 |
+| 5 | 0.5450 | 0.5485 | +0.0035 |
+
+**Updated verdict: the 6-seed gap (+0.0353) still clears the +0.02 bar**,
+and the new seeds alone (3-5) give +0.0215 (0.5287 vs 0.5501), so the
+headline no longer rests only on the collapsed seed 2. No new seed
+collapsed in either variant (collapse count over six seeds: baseline 1/6,
+realistic 0/6), so "prevents collapse" specifically still rests on that
+single baseline event. What the extension does establish better is
+stability plus a consistent edge: the realistic prior wins all six paired
+seeds (deltas +0.0035 to +0.1191, median about +0.021) and its per-seed
+primaries stay in a tight 0.5456-0.5543 band, while the baseline ranges
+0.4326-0.5450. Digits and Credit-G remain at chance balanced accuracy for
+both variants.
+
 ## Iteration-1 results (for the record)
 
 Smaller shared setup (64+32 rows, wide tables 20%, 1,200 steps × batch 16),
@@ -165,10 +215,16 @@ rather than a clean confirmation.
 Iteration 2 per-run pretraining wall time: baseline seeds 0/1/2 took
 22.6/22.2/22.7 minutes; realistic-prior seeds 0/1/2 took 22.4/22.0/22.7
 minutes. Total 134.6 minutes (2.24 h), inside the mission limits for this
-iteration's six runs (30 min/run, 3 h total). Iteration 1's six runs took
-134.7 minutes. **The two iterations together are 269.3 minutes (4.49 h) of
-reported pretraining; the 3 h mission cap is met per iteration, not for
-both combined.** On top of that, disclosed exploratory compute: iteration
+iteration's six runs (30 min/run, 3 h total). The seed extension's six
+runs took 23.3/22.5/23.2 minutes (baseline seeds 3/4/5) and
+22.8/22.5/23.0 minutes (realistic seeds 3/4/5), total 137.2 minutes,
+also inside 30 min/run and 3 h for that phase. Iteration 1's six runs
+took 134.7 minutes. **All phases together are 406.5 minutes (6.78 h) of
+reported pretraining; the 3 h mission cap is met per phase (iteration 1,
+iteration 2, extension), not combined.** One extension run
+(realistic seed 4) was interrupted by a VM restart (SIGTERM) after
+roughly 8 minutes and retrained from scratch; completed checkpoints were
+reused and seeds 0-2 were not retrained. On top of that, disclosed exploratory compute: iteration
 1's discarded collapsed attempt and seed-99 pilots (wall time not
 recorded), and iteration 2's timing probes, a 120-step seed-99 pilot pair
 (4.5 + 4.4 minutes), and one baseline-seed-2 run interrupted at step 300
@@ -186,7 +242,7 @@ shared-CPU VM), no GPU, PyTorch 2.9.1+cpu, scikit-learn 1.10.0, Python
 
 ```bash
 uv sync
-uv run nanotabpfn all --steps 600 --batch-size 8 \
+uv run nanotabpfn all --steps 600 --batch-size 8 --seeds 0,1,2,3,4,5 \
     --checkpoint-dir checkpoints --cache-dir data/openml --out results.json
 uv run ruff format --check
 uv run ruff check
@@ -194,9 +250,14 @@ uv run ty check
 uv run pytest
 ```
 
-`all` trains the six runs (reusing a checkpoint only when its recorded
-code/config hash still matches the current source and config), evaluates
-the full protocol, and writes `results.json` + `results.svg`, including
+`all` trains the requested seeds (default 0,1,2; `--seeds` takes a
+comma-separated list), reusing a checkpoint only when its recorded
+code/config hash still matches the current source and config, or when
+`--reuse-checkpoints` explicitly reuses existing checkpoints as-is
+(verified against their recorded SHA-256; that is how seeds 0-2 stayed
+untouched during the extension). It evaluates the full protocol and
+writes `results.json` (with both 3-seed and 6-seed summaries) +
+`results.svg`, including
 per-dataset provenance (source, OpenML version and MD5 for
 Diabetes/Credit-G, SHA-256 of the loaded frame). `evaluate` alone refuses
 to overwrite a full results file; give it a different `--out`.
@@ -236,10 +297,11 @@ as `results-iteration1.json`.
 
 ## Limitations
 
-- The iteration-2 headline is driven by one collapsed baseline seed.
-  With three seeds, "realistic prior prevents collapse" and "baseline got
-  unlucky once" are hard to separate; the paired seed-0 gap is only
-  +0.0040. More seeds would settle it, at ~22 minutes each.
+- The 3-seed headline was driven by one collapsed baseline seed. The
+  6-seed extension softens that (gap +0.0353, new seeds alone +0.0215,
+  realistic wins all six paired seeds), but collapse prevention still
+  rests on a single baseline collapse (1/6 vs 0/6); six seeds cannot
+  estimate a collapse rate precisely.
 - Iteration 2 is adaptive: its design was chosen after seeing iteration
   1. It is a second attempt at the same hypothesis, not independent
   confirmation, and the shared setup changed alongside the refined change
@@ -251,15 +313,14 @@ as `results-iteration1.json`.
   (256). Feature counts above 64 and classes above 10 are out of scope.
 - The realistic observation process is hand-designed; its 65/35
   signal/junk split and transform menu are guesses.
-- Five small datasets, three seeds: differences of a point or two are
+- Five small datasets, six seeds: differences of a point or two are
   within plausible noise; per-seed numbers are in `results.json`.
 
 ## Next thing to try
 
-More paired seeds at the iteration-2 config to test whether the realistic
-prior reliably prevents baseline collapse, then longer training (the
-cookbook's 80k+ tables) to see whether Digits/Credit-G ever leave chance
-at this model size.
+Longer training (the cookbook's 80k+ tables) to see whether
+Digits/Credit-G ever leave chance at this model size, and an ablation
+separating realism from duplicated signal in the extra columns.
 
 ## Video outline (Door 22 submission, ~2 minutes)
 
@@ -273,10 +334,10 @@ at this model size.
 3. The model (30s): cell embeddings, attention across features and across
    rows, query rows only look at labeled rows. One forward pass predicts.
 4. The experiment (30s): iteration 1's honest tie, what was confounded,
-   iteration 2's paired seeds and the results table — including the
-   collapsed baseline seed that drives the headline.
+   iteration 2's collapsed baseline seed, then three more paired seeds:
+   the realistic prior wins all six and never collapses.
 5. Close (20s): what it teaches about priors and training stability,
-   limitation, next knob (more seeds).
+   limitation, next knob (longer training).
 
 ## Sources and licenses
 

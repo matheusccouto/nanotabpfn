@@ -8,6 +8,7 @@ import os
 import platform
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,10 @@ from nanotabpfn.prior import (
 
 VARIANTS = ("baseline", "realistic_prior")
 PRETRAINING_SEEDS = (0, 1, 2)
+EXTENSION_SEEDS = (3, 4, 5)
+# Defined before the seed-extension runs: a seed counts as collapsed when
+# its per-seed primary balanced accuracy falls below 0.50.
+COLLAPSE_PRIMARY_THRESHOLD = 0.50
 DEFAULT_STEPS = 600
 DEFAULT_BATCH_SIZE = 8
 LEARNING_RATE = 2e-3
@@ -253,30 +258,69 @@ def _evaluate_split(model: NanoTabPFN, split: Split) -> dict[str, float]:
     }
 
 
-def summarize(evaluations: list[dict[str, Any]]) -> dict[str, Any]:
+def _primary(rows: list[dict[str, Any]]) -> float:
+    """Unweighted mean over datasets of mean balanced accuracy."""
+    return float(
+        np.mean(
+            [
+                np.mean(
+                    [
+                        row["balanced_accuracy"]
+                        for row in rows
+                        if row["dataset"] == dataset
+                    ]
+                )
+                for dataset in DATASET_NAMES
+            ]
+        )
+    )
+
+
+def summarize(
+    evaluations: list[dict[str, Any]],
+    seeds: tuple[int, ...] | None = None,
+) -> dict[str, Any]:
     """Aggregate per-dataset means and the primary score for each variant."""
-    summary: dict[str, Any] = {}
+    if seeds is not None:
+        evaluations = [
+            row for row in evaluations if row.get("pretraining_seed") in seeds
+        ]
+    present_seeds = sorted(
+        {row["pretraining_seed"] for row in evaluations if "pretraining_seed" in row}
+    )
+    summary: dict[str, Any] = {"pretraining_seeds": present_seeds}
+    per_seed: dict[str, dict[str, float]] = {}
     for variant in VARIANTS:
+        rows = [row for row in evaluations if row["variant"] == variant]
         per_dataset: dict[str, dict[str, float]] = {}
         for dataset in DATASET_NAMES:
-            rows = [
-                row
-                for row in evaluations
-                if row["variant"] == variant and row["dataset"] == dataset
-            ]
+            dataset_rows = [row for row in rows if row["dataset"] == dataset]
             per_dataset[dataset] = {
-                metric: float(np.mean([row[metric] for row in rows]))
+                metric: float(np.mean([row[metric] for row in dataset_rows]))
                 for metric in ("balanced_accuracy", "roc_auc", "log_loss")
             }
-        primary = float(
-            np.mean(
-                [per_dataset[dataset]["balanced_accuracy"] for dataset in DATASET_NAMES]
+        per_seed[variant] = {
+            str(seed): _primary(
+                [row for row in rows if row.get("pretraining_seed") == seed]
             )
-        )
+            for seed in present_seeds
+        }
         summary[variant] = {
             "per_dataset": per_dataset,
-            "primary_balanced_accuracy": primary,
+            "primary_balanced_accuracy": _primary(rows),
+            "collapse_count": sum(
+                1
+                for value in per_seed[variant].values()
+                if value < COLLAPSE_PRIMARY_THRESHOLD
+            ),
         }
+    summary["per_seed_primary_balanced_accuracy"] = per_seed
+    summary["paired_seed_differences"] = {
+        str(seed): per_seed["realistic_prior"][str(seed)]
+        - per_seed["baseline"][str(seed)]
+        for seed in present_seeds
+    }
+    summary["collapse_primary_threshold"] = COLLAPSE_PRIMARY_THRESHOLD
     summary["primary_difference"] = (
         summary["realistic_prior"]["primary_balanced_accuracy"]
         - summary["baseline"]["primary_balanced_accuracy"]
@@ -285,12 +329,25 @@ def summarize(evaluations: list[dict[str, Any]]) -> dict[str, Any]:
     return summary
 
 
-def evaluate_all(checkpoint_dir: Path, cache_dir: Path) -> list[dict[str, Any]]:
+def parse_seeds(text: str) -> tuple[int, ...]:
+    """Parse a comma-separated seed list such as ``0,1,2,3,4,5``."""
+    seeds = tuple(int(part) for part in text.split(",") if part.strip())
+    if not seeds or len(set(seeds)) != len(seeds):
+        message = f"invalid seed list: {text!r}"
+        raise argparse.ArgumentTypeError(message)
+    return seeds
+
+
+def evaluate_all(
+    checkpoint_dir: Path,
+    cache_dir: Path,
+    seeds: tuple[int, ...] = PRETRAINING_SEEDS,
+) -> list[dict[str, Any]]:
     """Evaluate every checkpoint on every dataset and split."""
     splits_by_dataset = {name: load_splits(name, cache_dir) for name in DATASET_NAMES}
     evaluations: list[dict[str, Any]] = []
     for variant in VARIANTS:
-        for seed in PRETRAINING_SEEDS:
+        for seed in seeds:
             model = NanoTabPFN(
                 embedding_size=MODEL_EMBEDDING_SIZE,
                 num_heads=MODEL_NUM_HEADS,
@@ -368,23 +425,51 @@ def write_plot(summary: dict[str, Any], path: Path) -> None:
     path.write_text("\n".join(parts) + "\n")
 
 
-def run_all(
-    steps: int, batch_size: int, checkpoint_dir: Path, out: Path, cache_dir: Path
-) -> None:
-    """Train all six runs (reusing unchanged checkpoints), then evaluate."""
+@dataclass(frozen=True)
+class RunConfig:
+    """Settings for a full train-and-evaluate run."""
+
+    steps: int
+    batch_size: int
+    checkpoint_dir: Path
+    out: Path
+    cache_dir: Path
+    seeds: tuple[int, ...] = PRETRAINING_SEEDS
+    reuse_checkpoints: bool = False
+
+
+def run_all(config: RunConfig) -> None:
+    """Train the requested seeds (reusing checkpoints), then evaluate.
+
+    Checkpoint reuse normally requires a matching code/config hash. With
+    ``reuse_checkpoints`` the caller explicitly reuses existing checkpoints
+    as-is (verified against their recorded SHA-256 and config), which is
+    how the seed extension keeps seeds 0-2 untouched while training 3-5.
+    """
+    steps, batch_size = config.steps, config.batch_size
+    checkpoint_dir, out, cache_dir = config.checkpoint_dir, config.out, config.cache_dir
+    seeds, reuse_checkpoints = config.seeds, config.reuse_checkpoints
     runs: list[dict[str, Any]] = []
     for variant in VARIANTS:
-        for seed in PRETRAINING_SEEDS:
+        for seed in seeds:
             metadata_path = checkpoint_dir / f"{variant}-seed{seed}.json"
             checkpoint_path = checkpoint_dir / f"{variant}-seed{seed}.pt"
             if metadata_path.exists() and checkpoint_path.exists():
                 metadata = json.loads(metadata_path.read_text())
-                if checkpoint_reusable(metadata, variant, seed, steps, batch_size):
+                explicit_reuse = (
+                    reuse_checkpoints
+                    and metadata.get("steps") == steps
+                    and metadata.get("batch_size") == batch_size
+                    and metadata.get("checkpoint_sha256") == _sha256(checkpoint_path)
+                )
+                if explicit_reuse or checkpoint_reusable(
+                    metadata, variant, seed, steps, batch_size
+                ):
                     _log(f"reusing checkpoint {checkpoint_path}")
                     runs.append(metadata)
                     continue
             runs.append(train_run(variant, seed, steps, batch_size, checkpoint_dir))
-    evaluations = evaluate_all(checkpoint_dir, cache_dir)
+    evaluations = evaluate_all(checkpoint_dir, cache_dir, seeds)
     summary = summarize(evaluations)
     results = {
         "iteration": 2,
@@ -414,7 +499,12 @@ def run_all(
             },
             "torch_threads": TORCH_THREADS,
             "bf16_autocast": USE_BF16_AUTOCAST,
-            "pretraining_seeds": list(PRETRAINING_SEEDS),
+            "pretraining_seeds": list(seeds),
+            "mission_pretraining_seeds": list(PRETRAINING_SEEDS),
+            "extension_pretraining_seeds": [
+                seed for seed in seeds if seed in EXTENSION_SEEDS
+            ],
+            "collapse_primary_threshold": COLLAPSE_PRIMARY_THRESHOLD,
             "split_seeds": [0, 1, 2, 3, 4],
             "datasets": list(DATASET_NAMES),
         },
@@ -425,6 +515,8 @@ def run_all(
         "runs": runs,
         "evaluations": evaluations,
         "summary": summary,
+        "summary_mission_3_seed": summarize(evaluations, PRETRAINING_SEEDS),
+        "summary_extension_6_seed": summary,
     }
     out.write_text(json.dumps(results, indent=2) + "\n")
     write_plot(summary, out.with_name("results.svg"))
@@ -448,19 +540,29 @@ def main() -> None:
         sub.add_argument("--out", type=Path, default=Path("results.json"))
         sub.add_argument("--variant", choices=VARIANTS, default="baseline")
         sub.add_argument("--seed", type=int, default=0)
+        sub.add_argument("--seeds", type=parse_seeds, default=PRETRAINING_SEEDS)
+        sub.add_argument("--reuse-checkpoints", action="store_true")
     args = parser.parse_args()
     if args.command == "train":
         train_run(
             args.variant, args.seed, args.steps, args.batch_size, args.checkpoint_dir
         )
     elif args.command == "evaluate":
-        evaluations = evaluate_all(args.checkpoint_dir, args.cache_dir)
+        evaluations = evaluate_all(args.checkpoint_dir, args.cache_dir, args.seeds)
         summary = summarize(evaluations)
         write_evaluation_results(args.out, evaluations, summary)
         write_plot(summary, args.out.with_name("results.svg"))
     else:
         run_all(
-            args.steps, args.batch_size, args.checkpoint_dir, args.out, args.cache_dir
+            RunConfig(
+                steps=args.steps,
+                batch_size=args.batch_size,
+                checkpoint_dir=args.checkpoint_dir,
+                out=args.out,
+                cache_dir=args.cache_dir,
+                seeds=args.seeds,
+                reuse_checkpoints=args.reuse_checkpoints,
+            )
         )
 
 

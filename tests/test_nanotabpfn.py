@@ -12,6 +12,7 @@ from nanotabpfn.experiment import (
     checkpoint_reusable,
     code_config_hash,
     hardware_info,
+    parse_seeds,
     summarize,
     write_evaluation_results,
 )
@@ -163,3 +164,32 @@ def test_dataset_provenance_hashes_frame(tmp_path: Path) -> None:
     assert first["source"] == "sklearn.datasets.load_wine"
     assert first["n_rows"] == 178
     assert len(first["frame_sha256"]) == 64
+
+
+def test_parse_seeds_and_summarize_seed_extension() -> None:
+    """Seed lists parse; summaries filter seeds and count collapses."""
+    assert parse_seeds("0,1,2,3,4,5") == (0, 1, 2, 3, 4, 5)
+    evaluations = [
+        {
+            "variant": variant,
+            "pretraining_seed": seed,
+            "dataset": dataset,
+            "balanced_accuracy": value,
+            "roc_auc": 0.8,
+            "log_loss": 0.5,
+        }
+        for variant, values in (
+            ("baseline", (0.6, 0.4)),
+            ("realistic_prior", (0.6, 0.6)),
+        )
+        for seed, value in enumerate(values)
+        for dataset in ("breast_cancer", "wine", "digits", "diabetes", "credit_g")
+    ]
+    summary = summarize(evaluations)
+    assert summary["baseline"]["collapse_count"] == 1
+    assert summary["realistic_prior"]["collapse_count"] == 0
+    assert summary["paired_seed_differences"]["0"] == 0.0
+    assert abs(summary["paired_seed_differences"]["1"] - 0.2) < 1e-9
+    mission = summarize(evaluations, (0,))
+    assert mission["pretraining_seeds"] == [0]
+    assert mission["primary_difference"] == 0.0
