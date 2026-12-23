@@ -18,14 +18,29 @@ from torch import nn
 
 from nanotabpfn.data import DATASET_NAMES, Split, dataset_provenance, load_splits
 from nanotabpfn.model import NanoTabPFN, predict_proba
-from nanotabpfn.prior import CONTEXT_SIZE, QUERY_SIZE, Prior
+from nanotabpfn.prior import (
+    CLASS_CHOICES,
+    CONTEXT_SIZE,
+    FEATURE_RANGE_WEIGHTS,
+    FEATURE_RANGES,
+    QUERY_SIZE,
+    SIGNAL_FRACTION,
+    Prior,
+)
 
 VARIANTS = ("baseline", "realistic_prior")
 PRETRAINING_SEEDS = (0, 1, 2)
-DEFAULT_STEPS = 1200
-DEFAULT_BATCH_SIZE = 16
+DEFAULT_STEPS = 600
+DEFAULT_BATCH_SIZE = 8
 LEARNING_RATE = 2e-3
 WARMUP_STEPS = 50
+# Shared iteration-2 training setup (identical for both variants).
+MODEL_EMBEDDING_SIZE = 48
+MODEL_NUM_HEADS = 4
+MODEL_NUM_LAYERS = 3
+MODEL_MLP_HIDDEN = 96
+TORCH_THREADS = 1
+USE_BF16_AUTOCAST = False
 _BINARY_CLASSES = 2
 _DECENCY_BAR = 0.02
 
@@ -76,6 +91,12 @@ def code_config_hash(variant: str, seed: int, steps: int, batch_size: int) -> st
         "query_size": QUERY_SIZE,
         "learning_rate": LEARNING_RATE,
         "warmup_steps": WARMUP_STEPS,
+        "model_embedding_size": MODEL_EMBEDDING_SIZE,
+        "model_num_heads": MODEL_NUM_HEADS,
+        "model_num_layers": MODEL_NUM_LAYERS,
+        "model_mlp_hidden": MODEL_MLP_HIDDEN,
+        "torch_threads": TORCH_THREADS,
+        "bf16_autocast": USE_BF16_AUTOCAST,
     }
     digest.update(json.dumps(config, sort_keys=True).encode())
     return digest.hexdigest()
@@ -121,9 +142,14 @@ def train_run(
     checkpoint_dir: Path,
 ) -> dict[str, Any]:
     """Pretrain one model on synthetic tables and save its checkpoint."""
-    torch.set_num_threads(1)
+    torch.set_num_threads(TORCH_THREADS)
     torch.manual_seed(seed)
-    model = NanoTabPFN()
+    model = NanoTabPFN(
+        embedding_size=MODEL_EMBEDDING_SIZE,
+        num_heads=MODEL_NUM_HEADS,
+        num_layers=MODEL_NUM_LAYERS,
+        mlp_hidden=MODEL_MLP_HIDDEN,
+    )
     prior = Prior(seed=seed, realistic=(variant == "realistic_prior"))
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=LEARNING_RATE, weight_decay=0.0
@@ -145,13 +171,16 @@ def train_run(
         for group in optimizer.param_groups:
             group["lr"] = lr_at(step)
         batch = prior.sample(batch_size)
-        logits = model(batch.x, batch.y[:, : batch.context_size], batch.context_size)
         targets = batch.y[:, batch.context_size :]
-        # Loss only over classes present in this table.
-        loss = nn.functional.cross_entropy(
-            logits[:, :, : batch.num_classes].reshape(-1, batch.num_classes),
-            targets.reshape(-1),
-        )
+        with torch.autocast("cpu", dtype=torch.bfloat16, enabled=USE_BF16_AUTOCAST):
+            logits = model(
+                batch.x, batch.y[:, : batch.context_size], batch.context_size
+            )
+            # Loss only over classes present in this table.
+            loss = nn.functional.cross_entropy(
+                logits[:, :, : batch.num_classes].reshape(-1, batch.num_classes),
+                targets.reshape(-1),
+            )
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -177,6 +206,8 @@ def train_run(
         "query_size": QUERY_SIZE,
         "learning_rate": LEARNING_RATE,
         "parameter_count": model.parameter_count(),
+        "torch_threads": TORCH_THREADS,
+        "bf16_autocast": USE_BF16_AUTOCAST,
         "train_seconds": round(train_seconds, 2),
         "device": "cpu",
         "checkpoint_file": checkpoint_path.name,
@@ -260,7 +291,12 @@ def evaluate_all(checkpoint_dir: Path, cache_dir: Path) -> list[dict[str, Any]]:
     evaluations: list[dict[str, Any]] = []
     for variant in VARIANTS:
         for seed in PRETRAINING_SEEDS:
-            model = NanoTabPFN()
+            model = NanoTabPFN(
+                embedding_size=MODEL_EMBEDDING_SIZE,
+                num_heads=MODEL_NUM_HEADS,
+                num_layers=MODEL_NUM_LAYERS,
+                mlp_hidden=MODEL_MLP_HIDDEN,
+            )
             state = torch.load(
                 checkpoint_dir / f"{variant}-seed{seed}.pt",
                 map_location="cpu",
@@ -351,11 +387,14 @@ def run_all(
     evaluations = evaluate_all(checkpoint_dir, cache_dir)
     summary = summarize(evaluations)
     results = {
+        "iteration": 2,
         "hypothesis": (
             "Observing synthetic tables through a realistic tabular process "
-            "(correlated, skewed, redundant, binary/quantized, and irrelevant "
-            "columns) instead of clean isotropic Gaussian features improves "
-            "in-context prediction on real small tables."
+            "(correlated, skewed, quantized signal columns plus redundant, "
+            "binary, sparse, and irrelevant extra columns), with every "
+            "label-generating column preserved, instead of clean isotropic "
+            "Gaussian features improves in-context prediction on real small "
+            "tables."
         ),
         "one_change": "prior observation process only (Prior.realistic flag)",
         "config": {
@@ -363,6 +402,18 @@ def run_all(
             "batch_size": batch_size,
             "context_size": CONTEXT_SIZE,
             "query_size": QUERY_SIZE,
+            "feature_ranges": [list(pair) for pair in FEATURE_RANGES],
+            "feature_range_weights": list(FEATURE_RANGE_WEIGHTS),
+            "class_choices": list(CLASS_CHOICES),
+            "signal_fraction": SIGNAL_FRACTION,
+            "model": {
+                "embedding_size": MODEL_EMBEDDING_SIZE,
+                "num_heads": MODEL_NUM_HEADS,
+                "num_layers": MODEL_NUM_LAYERS,
+                "mlp_hidden": MODEL_MLP_HIDDEN,
+            },
+            "torch_threads": TORCH_THREADS,
+            "bf16_autocast": USE_BF16_AUTOCAST,
             "pretraining_seeds": list(PRETRAINING_SEEDS),
             "split_seeds": [0, 1, 2, 3, 4],
             "datasets": list(DATASET_NAMES),

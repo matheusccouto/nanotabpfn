@@ -16,7 +16,13 @@ from nanotabpfn.experiment import (
     write_evaluation_results,
 )
 from nanotabpfn.model import NanoTabPFN
-from nanotabpfn.prior import CONTEXT_SIZE, QUERY_SIZE, Prior
+from nanotabpfn.prior import (
+    CONTEXT_SIZE,
+    QUERY_SIZE,
+    Prior,
+    _realistic_observation,
+    signal_count,
+)
 
 
 def test_prior_shapes_and_label_range() -> None:
@@ -40,6 +46,45 @@ def test_priors_are_paired_and_deterministic() -> None:
     assert baseline.x.shape == changed.x.shape
     assert not torch.allclose(baseline.x, changed.x)
     assert torch.equal(baseline.x, repeat.x)
+
+
+def test_priors_stay_paired_across_batches() -> None:
+    """Labels, shapes, and class counts match batch after batch."""
+    baseline = Prior(seed=3, realistic=False)
+    changed = Prior(seed=3, realistic=True)
+    for _ in range(6):
+        base_batch = baseline.sample(batch_size=4)
+        changed_batch = changed.sample(batch_size=4)
+        assert torch.equal(base_batch.y, changed_batch.y)
+        assert base_batch.x.shape == changed_batch.x.shape
+        assert base_batch.num_classes == changed_batch.num_classes
+
+
+def test_realistic_observation_preserves_signal_columns() -> None:
+    """Every signal column survives, strongly correlated with its latent."""
+    generator = torch.Generator().manual_seed(0)
+    signal = torch.randn(8, 192, 20, generator=generator)
+    observed = _realistic_observation(signal, 31, generator)
+    assert observed.shape == (8, 192, 31)
+    assert torch.isfinite(observed).all()
+    correlations = []
+    for table in range(8):
+        for column in range(20):
+            latent = signal[table, :, column]
+            seen = observed[table, :, column]
+            corr = torch.corrcoef(torch.stack([latent, seen]))[0, 1]
+            correlations.append(float(corr))
+    assert sum(correlations) / len(correlations) > 0.6
+    assert signal_count(64) == 42
+    assert signal_count(4) == 3
+
+
+def test_wide_tables_are_routine() -> None:
+    """Iteration-2 feature distribution covers wide tables often."""
+    prior = Prior(seed=5, realistic=False)
+    widths = [prior.sample(batch_size=2).x.shape[2] for _ in range(120)]
+    wide = sum(1 for width in widths if width >= 33)
+    assert wide / len(widths) > 0.35
 
 
 def test_query_rows_do_not_influence_each_other() -> None:
