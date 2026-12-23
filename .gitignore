@@ -22,6 +22,7 @@ htmlcov/
 
 # Local experiment data and large artifacts
 data/
+data_cache/
 checkpoints/
 *.ckpt
 *.h5
